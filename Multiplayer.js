@@ -1,304 +1,408 @@
 
-(function (Scratch) {
-  'use strict';
+(function () {
+    // ==========================================
+    // PHOTON SETTINGS
+    // ==========================================
 
-  if (!Scratch.extensions.unsandboxed) {
-    throw new Error('Enable Run extension without sandbox!');
-  }
+    const APP_ID = "PASTE_YOUR_PHOTON_APP_ID_HERE";
+    const APP_VERSION = "1.0";
+    const REGION = "eu";
 
-  let client = null;
-  let status = 'Disconnected';
+    const SDK_URL =
+        "https://losowekonto9990.github.io/turbowarpphoton/photon.min.js";
 
-  const players = {};
-  const POSITION_EVENT = 1;
+    const MAX_PLAYERS = 20;
+    const POSITION_EVENT = 1;
 
-  class PhotonMultiplayer {
-    getInfo() {
-      return {
-        id: 'photonmulti',
-        name: 'Photon Multiplayer',
-        color1: '#7045C4',
-        color2: '#5935A5',
-        blocks: [
-          {
-            opcode: 'connect',
-            blockType: Scratch.BlockType.COMMAND,
-            text: 'connect with App ID [APP]',
-            arguments: {
-              APP: { type: Scratch.ArgumentType.STRING }
-            }
-          },
-          {
-            opcode: 'join',
-            blockType: Scratch.BlockType.COMMAND,
-            text: 'join room [ROOM]',
-            arguments: {
-              ROOM: { type: Scratch.ArgumentType.STRING }
-            }
-          },
-          {
-            opcode: 'sendPosition',
-            blockType: Scratch.BlockType.COMMAND,
-            text: 'send position X [X] Y [Y]',
-            arguments: {
-              X: { type: Scratch.ArgumentType.NUMBER },
-              Y: { type: Scratch.ArgumentType.NUMBER }
-            }
-          },
-          {
-            opcode: 'playerCount',
-            blockType: Scratch.BlockType.REPORTER,
-            text: 'remote player count'
-          },
-          {
-            opcode: 'playerID',
-            blockType: Scratch.BlockType.REPORTER,
-            text: 'remote player ID at [INDEX]',
-            arguments: {
-              INDEX: { type: Scratch.ArgumentType.NUMBER }
-            }
-          },
-          {
-            opcode: 'playerX',
-            blockType: Scratch.BlockType.REPORTER,
-            text: 'remote player X for ID [ID]',
-            arguments: {
-              ID: { type: Scratch.ArgumentType.STRING }
-            }
-          },
-          {
-            opcode: 'playerY',
-            blockType: Scratch.BlockType.REPORTER,
-            text: 'remote player Y for ID [ID]',
-            arguments: {
-              ID: { type: Scratch.ArgumentType.STRING }
-            }
-          },
-          {
-            opcode: 'myID',
-            blockType: Scratch.BlockType.REPORTER,
-            text: 'my player ID'
-          },
-          {
-            opcode: 'getStatus',
-            blockType: Scratch.BlockType.REPORTER,
-            text: 'connection status'
-          },
-          {
-            opcode: 'disconnect',
-            blockType: Scratch.BlockType.COMMAND,
-            text: 'disconnect from Photon'
-          }
-        ]
-      };
-    }
+    // ==========================================
+    // INTERNAL VARIABLES
+    // ==========================================
 
-    async connect(args) {
-      if (client) return;
+    let client = null;
+    let status = "Not connected";
+    let lastError = "";
+    let currentRoom = "";
 
-      status = 'Loading SDK';
+    let remotePlayers = {};
 
-      try {
-        if (!window.Photon) {
-          await new Promise((resolve, reject) => {
-            const script = document.createElement('script');
+    let sdkPromise = null;
 
-            script.src =
-              'http://localhost:8000/photon.min.js';
+    // ==========================================
+    // LOAD PHOTON SDK
+    // ==========================================
 
-            script.onload = resolve;
-            script.onerror = () => reject(
-              new Error('Could not load photon.min.js')
-            );
+    function loadPhotonSDK() {
+        if (window.Photon) {
+            return Promise.resolve();
+        }
+
+        if (sdkPromise) {
+            return sdkPromise;
+        }
+
+        sdkPromise = new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+
+            script.src = SDK_URL;
+
+            script.onload = () => {
+                if (
+                    window.Photon &&
+                    window.Photon.LoadBalancing &&
+                    window.Photon.LoadBalancing.LoadBalancingClient
+                ) {
+                    resolve();
+                } else {
+                    reject(
+                        new Error(
+                            "Photon SDK loaded, but Realtime API was not found."
+                        )
+                    );
+                }
+            };
+
+            script.onerror = () => {
+                reject(new Error("Could not load Photon SDK."));
+            };
 
             document.head.appendChild(script);
-          });
+        });
+
+        return sdkPromise;
+    }
+
+    // ==========================================
+    // TURBOWARP EXTENSION
+    // ==========================================
+
+    class MultiplayerExtension {
+
+        getInfo() {
+            return {
+                id: "photonmultiplayer",
+                name: "Photon Multiplayer",
+
+                blocks: [
+
+                    {
+                        opcode: "connect",
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: "connect to Photon Cloud"
+                    },
+
+                    {
+                        opcode: "joinRoom",
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: "join or create room [ROOM]",
+                        arguments: {
+                            ROOM: {
+                                type: Scratch.ArgumentType.STRING,
+                                defaultValue: "my-room"
+                            }
+                        }
+                    },
+
+                    {
+                        opcode: "leaveRoom",
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: "leave room"
+                    },
+
+                    {
+                        opcode: "sendPosition",
+                        blockType: Scratch.BlockType.COMMAND,
+                        text: "send position x [X] y [Y]",
+                        arguments: {
+                            X: {
+                                type: Scratch.ArgumentType.NUMBER,
+                                defaultValue: 0
+                            },
+                            Y: {
+                                type: Scratch.ArgumentType.NUMBER,
+                                defaultValue: 0
+                            }
+                        }
+                    },
+
+                    {
+                        opcode: "getRemotePlayers",
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: "remote players (JSON)"
+                    },
+
+                    {
+                        opcode: "getStatus",
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: "connection status"
+                    },
+
+                    {
+                        opcode: "getPlayerCount",
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: "players in room"
+                    },
+
+                    {
+                        opcode: "getLastError",
+                        blockType: Scratch.BlockType.REPORTER,
+                        text: "last Photon error"
+                    }
+                ]
+            };
         }
 
-        const Photon = window.Photon;
-        const LBC = Photon.LoadBalancing.LoadBalancingClient;
+        // ======================================
+        // CONNECT TO PHOTON CLOUD
+        // ======================================
 
-        if (!LBC) {
-          throw new Error('Realtime SDK was not found');
-        }
+        async connect() {
 
-        const newClient = new LBC(
-          Photon.ConnectionProtocol.Wss,
-          String(args.APP).trim(),
-          '1.0'
-        );
-
-        client = newClient;
-        status = 'Connecting';
-
-        client.onStateChange = function (state) {
-          status = LBC.StateToName(state) || String(state);
-        };
-
-        client.onError = function (code, message) {
-          status = 'Error: ' + message;
-        };
-
-        client.onOperationResponse = function (
-          errorCode, errorMessage
-        ) {
-          if (errorCode !== 0) {
-            status = 'Error: ' + errorMessage;
-          }
-        };
-
-        client.onJoinRoom = function () {
-          status = 'In room';
-
-          Object.keys(players).forEach(id => {
-            delete players[id];
-          });
-
-          const actors = client.myRoomActors();
-          const myID = client.myActor().actorNr;
-
-          Object.keys(actors).forEach(id => {
-            if (Number(id) !== myID) {
-              players[id] = { x: 0, y: 0 };
+            if (client) {
+                status = "Already connected or connecting";
+                return;
             }
-          });
-        };
 
-        client.onActorJoin = function (actor) {
-          const id = String(actor.actorNr);
+            if (
+                !APP_ID ||
+                APP_ID === "PASTE_YOUR_PHOTON_APP_ID_HERE"
+            ) {
+                status = "Missing Photon App ID";
+                lastError = "Edit APP_ID in Multiplayer.js";
+                return;
+            }
 
-          if (actor.actorNr !== client.myActor().actorNr) {
-            players[id] = { x: 0, y: 0 };
-          }
-        };
+            try {
+                status = "Loading Photon SDK";
+                lastError = "";
 
-        client.onActorLeave = function (actor) {
-          delete players[String(actor.actorNr)];
-        };
+                await loadPhotonSDK();
 
-        client.onEvent = function (code, data, actorNr) {
-          if (code !== POSITION_EVENT || !data) return;
+                client =
+                    new Photon.LoadBalancing.LoadBalancingClient(
+                        1,
+                        APP_ID,
+                        APP_VERSION
+                    );
 
-          if (actorNr === client.myActor().actorNr) return;
+                // Connection state updates
 
-          const x = Number(data.x);
-          const y = Number(data.y);
+                client.onStateChange = (state) => {
+                    const stateName =
+                        Photon.LoadBalancing.LoadBalancingClient
+                            .StateToName(state);
 
-          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+                    status = stateName || "State " + state;
+                };
 
-          const id = String(actorNr);
+                // Connection errors
 
-          if (!players[id]) {
-            players[id] = { x: 0, y: 0 };
-          }
+                client.onError = (errorCode, errorMessage) => {
+                    lastError =
+                        errorCode + ": " + errorMessage;
 
-          players[id].x = x;
-          players[id].y = y;
-        };
+                    status = "Connection error";
+                };
 
-        const started = client.connectToRegionMaster('EU');
+                // Successfully joined a room
 
-        if (!started) {
-          status = 'Could not start connection';
-          client = null;
+                client.onJoinRoom = () => {
+                    status = "Joined room: " + currentRoom;
+                    remotePlayers = {};
+                };
+
+                // Another player joins
+
+                client.onActorJoin = (actor) => {
+                    status = "Player joined";
+                };
+
+                // Another player leaves
+
+                client.onActorLeave = (actor) => {
+                    if (actor && actor.actorNr !== undefined) {
+                        delete remotePlayers[actor.actorNr];
+                    }
+
+                    status = "Player left";
+                };
+
+                // Receive position updates
+
+                client.onEvent = (code, content, actorNr) => {
+
+                    if (code !== POSITION_EVENT) {
+                        return;
+                    }
+
+                    if (!content || actorNr === undefined) {
+                        return;
+                    }
+
+                    const x = Number(content.x);
+                    const y = Number(content.y);
+
+                    if (
+                        !Number.isFinite(x) ||
+                        !Number.isFinite(y)
+                    ) {
+                        return;
+                    }
+
+                    remotePlayers[actorNr] = {
+                        actorId: actorNr,
+                        x: x,
+                        y: y
+                    };
+                };
+
+                status = "Connecting to Photon Cloud";
+
+                const started =
+                    client.connectToRegionMaster(REGION);
+
+                if (!started) {
+                    status = "Could not start connection";
+                    lastError = "Photon rejected the connection request";
+                    client = null;
+                }
+
+            } catch (error) {
+                status = "Connection failed";
+                lastError = String(error);
+                client = null;
+            }
         }
 
-      } catch (error) {
-        status = 'Error: ' + error.message;
-        client = null;
-      }
-    }
+        // ======================================
+        // JOIN OR CREATE ROOM
+        // ======================================
 
-    join(args) {
-      if (!client || !client.isConnectedToMaster()) {
-        status = 'Not connected to master';
-        return;
-      }
+        joinRoom(args) {
 
-      const roomName = String(args.ROOM).trim();
+            if (!client) {
+                lastError = "Connect to Photon first";
+                return;
+            }
 
-      if (!roomName) {
-        status = 'Room name is empty';
-        return;
-      }
+            if (!client.isInLobby()) {
+                lastError = "Waiting for Photon lobby connection";
+                return;
+            }
 
-      const started = client.joinRoom(
-        roomName,
-        { createIfNotExists: true },
-        {
-          maxPlayers: 20,
-          isVisible: true,
-          isOpen: true
+            const room = String(args.ROOM).trim();
+
+            if (!room) {
+                lastError = "Room name cannot be empty";
+                return;
+            }
+
+            currentRoom = room;
+            remotePlayers = {};
+
+            status = "Joining room";
+
+            const started = client.joinRoom(
+                room,
+                {
+                    createIfNotExists: true
+                },
+                {
+                    maxPlayers: MAX_PLAYERS,
+                    isVisible: true,
+                    isOpen: true
+                }
+            );
+
+            if (!started) {
+                status = "Could not join room";
+                lastError = "Photon rejected the room request";
+            }
         }
-      );
 
-      if (!started) {
-        status = 'Could not start joining room';
-      } else {
-        status = 'Joining room';
-      }
-    }
+        // ======================================
+        // LEAVE ROOM
+        // ======================================
 
-    sendPosition(args) {
-      if (!client || !client.isJoinedToRoom()) return;
+        leaveRoom() {
 
-      client.raiseEvent(
-        POSITION_EVENT,
-        {
-          x: Number(args.X),
-          y: Number(args.Y)
-        },
-        {
-          receivers:
-            Photon.LoadBalancing.Constants.ReceiverGroup.Others
+            if (client && client.isJoinedToRoom()) {
+                client.leaveRoom();
+            }
+
+            remotePlayers = {};
+            currentRoom = "";
+            status = "Leaving room";
         }
-      );
+
+        // ======================================
+        // SEND PLAYER POSITION
+        // ======================================
+
+        sendPosition(args) {
+
+            if (!client || !client.isJoinedToRoom()) {
+                return;
+            }
+
+            const x = Number(args.X);
+            const y = Number(args.Y);
+
+            if (
+                !Number.isFinite(x) ||
+                !Number.isFinite(y)
+            ) {
+                return;
+            }
+
+            client.raiseEvent(
+                POSITION_EVENT,
+                {
+                    x: x,
+                    y: y
+                },
+                {
+                    receivers:
+                        Photon.LoadBalancing.Constants.ReceiverGroup.Others
+                }
+            );
+        }
+
+        // ======================================
+        // GET REMOTE PLAYERS
+        // ======================================
+
+        getRemotePlayers() {
+            return JSON.stringify(
+                Object.values(remotePlayers)
+            );
+        }
+
+        // ======================================
+        // REPORTERS
+        // ======================================
+
+        getStatus() {
+            return status;
+        }
+
+        getPlayerCount() {
+
+            if (!client || !client.isJoinedToRoom()) {
+                return 0;
+            }
+
+            return client.myRoomActorCount();
+        }
+
+        getLastError() {
+            return lastError;
+        }
     }
 
-    playerCount() {
-      return Object.keys(players).length;
-    }
+    // Register the extension
 
-    playerID(args) {
-      const ids = Object.keys(players).sort(
-        (a, b) => Number(a) - Number(b)
-      );
+    Scratch.extensions.register(
+        new MultiplayerExtension()
+    );
 
-      const index = Math.floor(Number(args.INDEX)) - 1;
-
-      return ids[index] || '';
-    }
-
-    playerX(args) {
-      const p = players[String(args.ID)];
-      return p ? p.x : 0;
-    }
-
-    playerY(args) {
-      const p = players[String(args.ID)];
-      return p ? p.y : 0;
-    }
-
-    myID() {
-      if (!client || !client.isJoinedToRoom()) return '';
-      return String(client.myActor().actorNr);
-    }
-
-    getStatus() {
-      return status;
-    }
-
-    disconnect() {
-      if (client) {
-        client.disconnect();
-        client = null;
-      }
-
-      Object.keys(players).forEach(id => delete players[id]);
-      status = 'Disconnected';
-    }
-  }
-
-  Scratch.extensions.register(new PhotonMultiplayer());
-
-})(Scratch);
+})();
