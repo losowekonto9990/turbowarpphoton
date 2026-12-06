@@ -4,7 +4,7 @@
     // PHOTON SETTINGS
     // ==========================================
 
-    const APP_ID = "PASTE_YOUR_PHOTON_APP_ID_HERE";
+    const APP_ID = "72a21152-efcd-4ed3-99f5-8deac6b72cdf";
     const APP_VERSION = "1.0";
     const REGION = "eu";
 
@@ -402,6 +402,11 @@
     // Register the extension
 
     Scratch.extensions.register(
+        new MultiplayerExtension()
+    );
+
+})();
+
         new MultiplayerExtension()
     );
 
